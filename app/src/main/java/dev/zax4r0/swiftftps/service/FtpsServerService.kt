@@ -44,6 +44,13 @@ class FtpsServerService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    /** The server belongs to its foreground service, not the launcher task. */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Keep serving after the user dismisses the app from Recents. The ongoing
+        // notification remains the explicit way to stop the server.
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
@@ -83,7 +90,7 @@ class FtpsServerService : Service() {
             "TLS 1.3 active • Waiting for connections",
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
         } else {
             startForeground(NOTIF_ID, notification)
         }
