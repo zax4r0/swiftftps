@@ -1,26 +1,15 @@
 package dev.zax4r0.swiftftps.ui
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -28,51 +17,13 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
-import androidx.compose.material.icons.rounded.AudioFile
-import androidx.compose.material.icons.rounded.CloudDone
-import androidx.compose.material.icons.rounded.CloudOff
-import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.Link
-import androidx.compose.material.icons.rounded.LinkOff
-import androidx.compose.material.icons.rounded.PlayCircle
-import androidx.compose.material.icons.rounded.Radar
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.UploadFile
-import androidx.compose.material.icons.rounded.VerifiedUser
-import androidx.compose.material.icons.rounded.VideoFile
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LoadingIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -80,551 +31,333 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.zax4r0.swiftftps.data.AppRepository
-import dev.zax4r0.swiftftps.protocol.ClientProfile
-import dev.zax4r0.swiftftps.protocol.FtpsClient
-import dev.zax4r0.swiftftps.protocol.NsdDiscoveryManager
-import dev.zax4r0.swiftftps.protocol.RemoteFile
+import dev.zax4r0.swiftftps.protocol.*
 import dev.zax4r0.swiftftps.saf.SwiftFtpsDocumentsProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ClientScreen(repo: AppRepository) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val savedProfile by repo.clientProfile.collectAsStateWithLifecycle()
-    val mountState by repo.mountState.collectAsStateWithLifecycle()
-
-    var host by remember(savedProfile.host) { mutableStateOf(savedProfile.host) }
-    var portText by remember(savedProfile.port) { mutableStateOf(savedProfile.port.toString()) }
-    var username by remember(savedProfile.username) { mutableStateOf(savedProfile.username) }
-    var password by remember(savedProfile.password) { mutableStateOf(savedProfile.password) }
-    var showPassword by remember { mutableStateOf(false) }
-    var isConnecting by remember { mutableStateOf(false) }
-    var pairingServiceName by remember { mutableStateOf<String?>(null) }
-
-    var currentPath by remember { mutableStateOf("/") }
-    var files by remember { mutableStateOf<List<RemoteFile>>(emptyList()) }
-    var isLoadingDir by remember { mutableStateOf(false) }
-    var dirError by remember { mutableStateOf<String?>(null) }
-
-    val nsdManager = remember { NsdDiscoveryManager(context) }
-    val discovered by nsdManager.discovered.collectAsStateWithLifecycle()
-
-    DisposableEffect(Unit) {
-        nsdManager.startDiscovery()
-        onDispose { nsdManager.stopDiscovery() }
+    val mount by repo.mountState.collectAsStateWithLifecycle()
+    val nsd = remember(context) { NsdDiscoveryManager(context) }
+    val nearby by nsd.discovered.collectAsStateWithLifecycle()
+    var scanning by remember { mutableStateOf(false) }
+    var scanned by remember { mutableStateOf(false) }
+    var operation by remember { mutableStateOf<String?>(null) }
+    var showManual by rememberSaveable { mutableStateOf(false) }
+    var showBrowser by rememberSaveable { mutableStateOf(false) }
+    var showCertificate by rememberSaveable { mutableStateOf(false) }
+    var pairTarget by remember { mutableStateOf<DiscoveredServer?>(null) }
+    val mounted = mount.isMounted
+    val busy = operation ?: mount.statusMessage.takeIf {
+        !mounted && (it.startsWith("Waiting for 1-tap approval") || it.startsWith("Negotiating TLS"))
     }
+    val profile = mount.profile ?: savedProfile
 
-    fun loadDirectory(path: String) {
-        val client = repo.activeClient ?: return
-        scope.launch {
-            isLoadingDir = true
-            dirError = null
-            val res = withContext(Dispatchers.IO) {
-                runCatching { client.listDirectory(path) }
-            }
-            isLoadingDir = false
-            res.onSuccess { list ->
-                currentPath = FtpsClient.normalizeRemotePath(path)
-                files = list
-            }.onFailure { err ->
-                dirError = err.message ?: "Failed to list directory"
+    LaunchedEffect(scanning, mounted) {
+        if (scanning && !mounted) {
+            nsd.startDiscovery()
+            try {
+                // NSD listens continuously. Bound each user-requested scan and release the multicast lock.
+                delay(12_000)
+                scanned = true
+            } finally {
+                nsd.stopDiscovery()
+                scanning = false
             }
         }
     }
-
-    LaunchedEffect(mountState.isMounted) {
-        if (mountState.isMounted) {
-            loadDirectory("/")
-        } else {
-            files = emptyList()
-            currentPath = "/"
+    LaunchedEffect(mounted) {
+        if (!mounted) {
+            showBrowser = false
+            showCertificate = false
         }
     }
 
-    val uploadLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        val client = repo.activeClient ?: return@rememberLauncherForActivityResult
-        scope.launch {
-            val fileName = resolveFileName(context, uri) ?: "upload_${System.currentTimeMillis()}"
-            val remoteTarget = if (currentPath == "/") "/$fileName" else "$currentPath/$fileName"
-            Toast.makeText(context, "Uploading $fileName…", Toast.LENGTH_SHORT).show()
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    context.contentResolver.openInputStream(uri)?.use { input ->
-                        client.uploadStream(remoteTarget, input)
-                    } ?: error("Cannot read selected file")
-                }
-            }
-            result.onSuccess {
-                Toast.makeText(context, "Uploaded $fileName", Toast.LENGTH_SHORT).show()
-                loadDirectory(currentPath)
-            }.onFailure { err ->
-                Toast.makeText(context, "Upload failed: ${err.message}", Toast.LENGTH_LONG).show()
-            }
-        }
+    if (mounted && showBrowser) {
+        RemoteBrowser(repo, onClose = { showBrowser = false })
+        return
     }
-
-    val heroBg by animateColorAsState(
-        targetValue = if (mountState.isMounted) {
-            MaterialTheme.colorScheme.secondaryContainer
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerHigh
-        },
-        label = "ClientHeroBg",
-    )
-    val heroFg by animateColorAsState(
-        targetValue = if (mountState.isMounted) {
-            MaterialTheme.colorScheme.onSecondaryContainer
-        } else {
-            MaterialTheme.colorScheme.onSurface
-        },
-        label = "ClientHeroFg",
-    )
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // 1. Virtual Storage Mount Hero Card
+        item { DestinationTitle("Devices") }
         item {
-            Card(
-                shape = MaterialTheme.shapes.extraLarge,
-                colors = CardDefaults.cardColors(containerColor = heroBg, contentColor = heroFg),
-                modifier = Modifier.fillMaxWidth(),
+            val avail = mount.availableBytes
+            val cap = mount.capacityBytes
+            SharingHero(
+                status = if (mounted) "External SSD mounted" else "Wi-Fi discovery",
+                active = mounted,
+                title = if (mounted) profile.driveTitle else "Mount a device",
+                description = when {
+                    mounted && avail != null && cap != null ->
+                        "${formatBytes(avail)} free of ${formatBytes(cap)} · Mounted as external SSD"
+                    mounted -> "Mounted as external SSD storage in Android Files."
+                    else -> "Mount another phone over Wi-Fi like an external SSD."
+                },
+                artwork = Icons.Rounded.Storage,
+                action = when {
+                    mounted -> "Eject SSD"
+                    scanned -> "Scan again"
+                    else -> "Scan devices"
+                },
+                actionIcon = if (mounted) Icons.Rounded.Eject else Icons.Rounded.Wifi,
+                busy = busy ?: if (scanning) "Scanning Wi-Fi…" else null,
             ) {
-                Column(
-                    modifier = Modifier.padding(22.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (mountState.isMounted) "Virtual Storage Mounted" else "Remote Storage Client",
-                                style = MaterialTheme.typography.headlineMedium,
-                                fontWeight = FontWeight.ExtraBold,
-                            )
-                            Text(
-                                text = if (mountState.isMounted) {
-                                    "Accessible in Files, VLC, MPV & all SAF apps"
-                                } else {
-                                    "Connect over TLS 1.3 to mount & stream videos"
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = heroFg.copy(alpha = 0.8f),
-                            )
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(100.dp),
-                            color = if (mountState.isMounted) {
-                                MaterialTheme.colorScheme.secondary
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerHighest
-                            },
-                        ) {
-                            Icon(
-                                imageVector = if (mountState.isMounted) Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
-                                contentDescription = null,
-                                modifier = Modifier
-                                    .padding(12.dp)
-                                    .size(26.dp),
-                                tint = if (mountState.isMounted) {
-                                    MaterialTheme.colorScheme.onSecondary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                            )
-                        }
+                if (mounted) {
+                    operation = "Ejecting SSD…"
+                    scope.launch {
+                        try { withContext(Dispatchers.IO) { repo.unmount() } }
+                        finally { operation = null }
                     }
-
-                    if (mountState.isMounted && mountState.certFingerprint.isNotEmpty()) {
-                        Surface(
-                            shape = MaterialTheme.shapes.medium,
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(
-                                    Icons.Rounded.VerifiedUser,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Text(
-                                    text = "Pinned TLS: ${mountState.certFingerprint.take(29)}…",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            FilledTonalButton(
-                                onClick = {
-                                    try {
-                                        val intent = Intent(Intent.ACTION_VIEW).apply {
-                                            setDataAndType(
-                                                SwiftFtpsDocumentsProvider.buildTreeUri(),
-                                                DocumentsContract.Root.MIME_TYPE_ITEM,
-                                            )
-                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                        }
-                                        context.startActivity(intent)
-                                    } catch (_: Exception) {
-                                        Toast.makeText(
-                                            context,
-                                            "Open Android Files app → SwiftFTPS in sidebar",
-                                            Toast.LENGTH_LONG,
-                                        ).show()
-                                    }
-                                },
-                                shape = RoundedCornerShape(100.dp),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Icon(Icons.Rounded.FolderOpen, null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Open in Files")
-                            }
-
-                            Button(
-                                onClick = { repo.unmount() },
-                                shape = RoundedCornerShape(100.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.error,
-                                    contentColor = MaterialTheme.colorScheme.onError,
-                                ),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Icon(Icons.Rounded.LinkOff, null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Unmount")
-                            }
-                        }
-                    }
-
-                    if (mountState.error != null) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = mountState.error ?: "",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.error,
-                            )
-                            if (mountState.error?.contains("fingerprint mismatch", ignoreCase = true) == true) {
-                                OutlinedButton(
-                                    onClick = {
-                                        val p = portText.toIntOrNull() ?: 2121
-                                        repo.clearPinnedFingerprint("${host.trim()}:$p")
-                                        Toast.makeText(context, "Old TLS pin cleared — tap Connect again", Toast.LENGTH_SHORT).show()
-                                    },
-                                    shape = RoundedCornerShape(100.dp),
-                                ) {
-                                    Text("Reset Pinned Certificate")
-                                }
-                            }
-                        }
+                } else {
+                    scanning = true
+                }
+            }
+        }
+        mount.error?.let { error ->
+            item {
+                Column {
+                    Text(error, color = MaterialTheme.colorScheme.error)
+                    if (error.contains("fingerprint mismatch", ignoreCase = true) && mount.profile != null) {
+                        TextButton(onClick = {
+                            repo.clearPinnedFingerprint(profile.hostKey)
+                            Toast.makeText(context, "Certificate pin cleared. Connect again to verify the device.", Toast.LENGTH_LONG).show()
+                        }) { Text("Reset pinned certificate") }
                     }
                 }
             }
         }
-
-        // 2. Auto-discovered LAN Servers (mDNS + 1-Tap Pairing) & Connect Form (shown when not mounted)
-        if (!mountState.isMounted) {
+        if (mounted) {
             item {
-                Card(
-                    shape = MaterialTheme.shapes.large,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    Icons.Rounded.Radar,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text("Nearby Servers (mDNS)", style = MaterialTheme.typography.titleMedium)
-                            }
-                            IconButton(onClick = { nsdManager.startDiscovery() }) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = "Rescan mDNS")
-                            }
-                        }
-
-                        if (discovered.isEmpty()) {
-                            Text(
-                                text = "Scanning Wi-Fi for SwiftFTPS servers… Start the server on your other phone to see 1-Tap Pair here.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        } else {
-                            discovered.forEach { srv ->
-                                val isPairingThis = pairingServiceName == srv.serviceName
-                                Surface(
-                                    shape = MaterialTheme.shapes.medium,
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = srv.serviceName,
-                                                style = MaterialTheme.typography.titleMedium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Text(
-                                                text = "${srv.host}:${srv.port}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        Button(
-                                            enabled = !isConnecting && pairingServiceName == null,
-                                            onClick = {
-                                                host = srv.host
-                                                portText = srv.port.toString()
-                                                scope.launch {
-                                                    pairingServiceName = srv.serviceName
-                                                    withContext(Dispatchers.IO) {
-                                                        repo.pairAndMount(srv.host, srv.port, srv.serviceName)
-                                                    }
-                                                    pairingServiceName = null
-                                                }
-                                            },
-                                            shape = RoundedCornerShape(100.dp),
-                                        ) {
-                                            if (isPairingThis) {
-                                                LoadingIndicator(modifier = Modifier.size(18.dp))
-                                                Spacer(Modifier.width(6.dp))
-                                                Text("Approve on Server…")
-                                            } else {
-                                                Text("1-Tap Pair")
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                SettingsGroup("External SSD") {
+                    SettingsRow(Icons.Rounded.Storage, "Open SSD in Files", "Use as external drive in Android Files", busy == null) {
+                        openInFiles(context)
+                    }
+                    SettingsRow(Icons.Rounded.Folder, "Browse drive files", profile.driveTitle, busy == null) { showBrowser = true }
+                    if (mount.certFingerprint.isNotBlank() || (mount.availableBytes != null && mount.capacityBytes != null)) {
+                        SettingsRow(Icons.Rounded.VerifiedUser, "Drive & security details", "Capacity and pinned TLS 1.3 certificate") {
+                            showCertificate = true
                         }
                     }
                 }
             }
-
-            item {
-                Card(
-                    shape = MaterialTheme.shapes.large,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Text("Connect to FTPS Server", style = MaterialTheme.typography.titleLarge)
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            OutlinedTextField(
-                                value = host,
-                                onValueChange = { host = it },
-                                label = { Text("Server IP / Host") },
-                                placeholder = { Text("192.168.1.108") },
-                                singleLine = true,
-                                shape = MaterialTheme.shapes.medium,
-                                modifier = Modifier.weight(0.65f),
-                            )
-                            OutlinedTextField(
-                                value = portText,
-                                onValueChange = { portText = it.filter(Char::isDigit).take(5) },
-                                label = { Text("Port") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                shape = MaterialTheme.shapes.medium,
-                                modifier = Modifier.weight(0.35f),
-                            )
-                        }
-
-                        OutlinedTextField(
-                            value = username,
-                            onValueChange = { username = it },
-                            label = { Text("Username") },
-                            singleLine = true,
-                            shape = MaterialTheme.shapes.medium,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-
-                        OutlinedTextField(
-                            value = password,
-                            onValueChange = { password = it },
-                            label = { Text("Password") },
-                            singleLine = true,
-                            visualTransformation = if (showPassword) {
-                                VisualTransformation.None
-                            } else {
-                                PasswordVisualTransformation()
-                            },
-                            trailingIcon = {
-                                IconButton(onClick = { showPassword = !showPassword }) {
-                                    Icon(
-                                        if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                        contentDescription = "Toggle password",
-                                    )
-                                }
-                            },
-                            shape = MaterialTheme.shapes.medium,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-
-                        Button(
-                            enabled = !isConnecting && host.isNotBlank(),
-                            onClick = {
-                                val profile = ClientProfile(
-                                    host = host.trim(),
-                                    port = portText.toIntOrNull()?.coerceIn(1, 65535) ?: 2121,
-                                    username = username.trim().ifBlank { "swift" },
-                                    password = password,
-                                    label = "SwiftFTPS (${host.trim()})",
-                                )
-                                scope.launch {
-                                    isConnecting = true
-                                    withContext(Dispatchers.IO) {
-                                        repo.connectAndMount(profile)
-                                    }
-                                    isConnecting = false
-                                }
-                            },
-                            shape = RoundedCornerShape(100.dp),
-                            contentPadding = PaddingValues(vertical = 16.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            if (isConnecting) {
-                                LoadingIndicator(modifier = Modifier.size(22.dp))
-                                Spacer(Modifier.width(10.dp))
-                                Text("Negotiating TLS 1.3…", style = MaterialTheme.typography.titleMedium)
-                            } else {
-                                Icon(Icons.Rounded.Link, contentDescription = null)
-                                Spacer(Modifier.width(8.dp))
-                                Text("Connect & Mount Virtual Storage", style = MaterialTheme.typography.titleMedium)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 3. Mounted Remote Browser + 1-Tap Seekable Video Streaming
-        if (mountState.isMounted) {
-            item {
-                Surface(
-                    shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        if (currentPath != "/") {
-                            FilledTonalIconButton(
-                                onClick = { loadDirectory(FtpsClient.parentDirOf(currentPath)) },
-                            ) {
-                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Up")
-                            }
-                        }
-                        Text(
-                            text = currentPath,
-                            style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Monospace),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        FilledTonalIconButton(onClick = { uploadLauncher.launch(arrayOf("*/*")) }) {
-                            Icon(Icons.Rounded.UploadFile, contentDescription = "Upload")
-                        }
-                        FilledTonalIconButton(onClick = { loadDirectory(currentPath) }) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = "Refresh")
-                        }
-                    }
-                }
-            }
-
-            if (isLoadingDir) {
+        } else {
+            if (nearby.isNotEmpty()) {
                 item {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 28.dp),
-                        horizontalArrangement = Arrangement.Center,
-                    ) {
-                        LoadingIndicator()
+                    SettingsGroup("Nearby") {
+                        nearby.forEach { server ->
+                            SettingsRow(Icons.Rounded.Smartphone, server.displayName, "Tap to mount as external SSD · ${server.host}:${server.port}", busy == null) {
+                                pairTarget = server
+                            }
+                        }
                     }
                 }
-            } else if (dirError != null) {
-                item {
-                    Text(
-                        text = dirError ?: "",
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodyLarge,
-                        modifier = Modifier.padding(12.dp),
-                    )
-                }
-            } else {
-                items(files, key = { it.path }) { item ->
-                    RemoteFileRow(
-                        file = item,
-                        onClick = {
-                            if (item.isDirectory) {
-                                loadDirectory(item.path)
-                            } else {
-                                val docUri = SwiftFtpsDocumentsProvider.buildDocumentUri(item.path)
-                                val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-                                    setDataAndType(docUri, item.mimeType)
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                }
-                                try {
-                                    context.startActivity(Intent.createChooser(viewIntent, "Stream ${item.name}"))
-                                } catch (_: Exception) {
-                                    Toast.makeText(context, "No app found to open ${item.mimeType}", Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                        },
-                    )
+            } else if (scanned && !scanning) {
+                item { Text("No devices found. Start sharing on the other phone and scan again.") }
+            }
+            item {
+                SettingsGroup("Connection") {
+                    SettingsRow(Icons.Rounded.Link, "Connect manually", "Use a server address and password", busy == null) {
+                        showManual = true
+                    }
                 }
             }
         }
+    }
 
-        item { Spacer(Modifier.height(12.dp)) }
+    pairTarget?.let { server ->
+        AlertDialog(
+            onDismissRequest = { pairTarget = null },
+            title = { Text("Mount ${server.displayName} as External SSD?") },
+            text = { Text("The other device will ask for approval before mounting its storage as an external SSD.") },
+            confirmButton = {
+                Button(onClick = {
+                    pairTarget = null
+                    scanning = false
+                    operation = "Waiting for approval…"
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) { repo.pairAndMount(server.host, server.port, server.serviceName) }
+                        } finally { operation = null }
+                    }
+                }) { Text("Pair & mount") }
+            },
+            dismissButton = { TextButton(onClick = { pairTarget = null }) { Text("Cancel") } },
+        )
+    }
+    if (showManual && !mounted) {
+        ManualConnection(savedProfile, onDismiss = { showManual = false }) { requested ->
+            showManual = false
+            scanning = false
+            operation = "Negotiating TLS 1.3…"
+            scope.launch {
+                try { withContext(Dispatchers.IO) { repo.connectAndMount(requested) } }
+                finally { operation = null }
+            }
+        }
+    }
+    if (mounted && showCertificate) {
+        SharingSheet("Drive & security details", { showCertificate = false }) {
+            Text(profile.driveTitle, style = MaterialTheme.typography.titleMedium)
+            Text("${profile.host}:${profile.port}")
+            val avail = mount.availableBytes
+            val cap = mount.capacityBytes
+            if (avail != null && cap != null) {
+                Text("Storage: ${formatBytes(avail)} free of ${formatBytes(cap)}")
+            }
+            if (mount.certFingerprint.isNotBlank()) {
+                Text("Pinned TLS certificate (SHA-256)", style = MaterialTheme.typography.titleMedium)
+                Text(mount.certFingerprint)
+                TextButton(onClick = { copyText(context, "TLS fingerprint", mount.certFingerprint) }) { Text("Copy fingerprint") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ManualConnection(profile: ClientProfile, onDismiss: () -> Unit, connect: (ClientProfile) -> Unit) {
+    var driveName by remember { mutableStateOf(if (profile.label.isNotBlank()) profile.driveTitle.removeSuffix(" SSD") else "External SSD") }
+    var host by remember { mutableStateOf(profile.host) }
+    var port by remember { mutableStateOf(profile.port.toString()) }
+    var user by remember { mutableStateOf(profile.username) }
+    var password by remember { mutableStateOf(profile.password) }
+    var revealed by remember { mutableStateOf(false) }
+    val parsedPort = port.toIntOrNull()
+    SharingSheet("Connect manually", onDismiss) {
+        OutlinedTextField(driveName, { driveName = it }, Modifier.fillMaxWidth(), label = { Text("Drive name (optional)") }, singleLine = true)
+        OutlinedTextField(host, { host = it }, Modifier.fillMaxWidth(), label = { Text("Server IP or host") }, singleLine = true)
+        OutlinedTextField(port, { port = it.filter(Char::isDigit).take(5) }, Modifier.fillMaxWidth(),
+            label = { Text("Port") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            singleLine = true, isError = parsedPort == null || parsedPort !in 1..65535)
+        OutlinedTextField(user, { user = it }, Modifier.fillMaxWidth(), label = { Text("Username") }, singleLine = true)
+        OutlinedTextField(password, { password = it }, Modifier.fillMaxWidth(), label = { Text("Password") },
+            singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            visualTransformation = if (revealed) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+                IconButton(onClick = { revealed = !revealed }) {
+                    Icon(if (revealed) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                        if (revealed) "Hide password" else "Show password")
+                }
+            })
+        Button(enabled = host.isNotBlank() && parsedPort != null && parsedPort in 1..65535,
+            onClick = {
+                parsedPort?.let {
+                    val trimmedHost = host.trim()
+                    val cleanName = driveName.trim()
+                    val label = when {
+                        cleanName.isEmpty() -> "External SSD ($trimmedHost)"
+                        cleanName.contains("SSD", ignoreCase = true) -> cleanName
+                        else -> "$cleanName SSD"
+                    }
+                    connect(ClientProfile(trimmedHost, it, user.trim().ifBlank { "swift" }, password, label))
+                }
+            }) { Text("Mount as External SSD") }
+    }
+}
+
+private fun openInFiles(context: Context) {
+    val intent = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(SwiftFtpsDocumentsProvider.buildTreeUri(), DocumentsContract.Root.MIME_TYPE_ITEM)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    runCatching { context.startActivity(intent) }.onFailure {
+        Toast.makeText(context, "Open Android Files and choose the External SSD in the sidebar.", Toast.LENGTH_LONG).show()
+    }
+}
+
+@Composable
+private fun RemoteBrowser(repo: AppRepository, onClose: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var path by rememberSaveable { mutableStateOf("/") }
+    var reload by remember { mutableIntStateOf(0) }
+    var files by remember { mutableStateOf<List<RemoteFile>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var uploading by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(path, reload) {
+        val client = repo.activeClient ?: return@LaunchedEffect
+        loading = true
+        error = null
+        val result = withContext(Dispatchers.IO) { runCatching { client.listDirectory(path) } }
+        files = result.getOrDefault(emptyList())
+        error = result.exceptionOrNull()?.let { it.message ?: "Couldn’t read folder" }
+        loading = false
+    }
+    val upload = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        val client = repo.activeClient
+        if (uri != null && client != null) {
+            val destination = path
+            uploading = true
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val name = resolveFileName(context, uri) ?: "upload_${System.currentTimeMillis()}"
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            client.uploadStream("${destination.trimEnd('/')}/$name", input)
+                        } ?: error("Cannot read selected file")
+                        name
+                    }
+                }
+                uploading = false
+                result.onSuccess {
+                    Toast.makeText(context, "Uploaded $it", Toast.LENGTH_SHORT).show()
+                    reload++
+                }.onFailure {
+                    Toast.makeText(context, "Upload failed: ${it.localizedMessage}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+    val up = {
+        if (path == "/") onClose() else path = FtpsClient.parentDirOf(path)
+    }
+    BackHandler { up() }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item { DestinationTitle("Remote folders") }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = up) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, if (path == "/") "Back to Devices" else "Parent folder") }
+                Text(path, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                IconButton(onClick = { upload.launch(arrayOf("*/*")) }, enabled = !loading && !uploading) {
+                    Icon(Icons.Rounded.UploadFile, "Upload file")
+                }
+                IconButton(onClick = { reload++ }, enabled = !loading && !uploading) {
+                    Icon(Icons.Rounded.Refresh, "Refresh folder")
+                }
+            }
+        }
+        when {
+            uploading -> item { OperationProgress("Uploading file…") }
+            loading -> item { OperationProgress("Reading folder…") }
+            error != null -> item { Text(error.orEmpty(), color = MaterialTheme.colorScheme.error) }
+            files.isEmpty() -> item { Text("This folder is empty.") }
+            else -> items(files, key = { it.path }) { file ->
+                RemoteFileRow(file) {
+                    if (file.isDirectory) {
+                        path = FtpsClient.normalizeRemotePath(file.path)
+                    } else {
+                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(SwiftFtpsDocumentsProvider.buildDocumentUri(file.path), file.mimeType)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        runCatching { context.startActivity(Intent.createChooser(intent, "Open ${file.name}")) }
+                            .onFailure { Toast.makeText(context, "No app could open ${file.name}", Toast.LENGTH_SHORT).show() }
+                    }
+                }
+            }
+        }
     }
 }
 

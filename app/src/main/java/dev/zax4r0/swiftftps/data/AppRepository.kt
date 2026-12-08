@@ -176,12 +176,15 @@ class AppRepository private constructor(private val appContext: Context) {
             if (pinned == null && observedFingerprint.isNotEmpty()) {
                 savePinnedFingerprint(profile.hostKey, observedFingerprint)
             }
+            val space = client.queryStorageSpace()
             activeClient = client
             _mountState.value = MountState(
                 isMounted = true,
                 profile = profile,
                 certFingerprint = observedFingerprint,
-                statusMessage = "Mounted (TLS 1.3)",
+                availableBytes = space?.first,
+                capacityBytes = space?.second,
+                statusMessage = "External SSD mounted",
                 error = null,
             )
             SwiftFtpsDocumentsProvider.notifyRootsChanged(appContext)
@@ -219,8 +222,8 @@ class AppRepository private constructor(private val appContext: Context) {
             port = prefs.getInt("srv_port", 2121),
             username = prefs.getString("srv_user", "swift") ?: "swift",
             password = savedPass,
-            rootPath = prefs.getString("srv_root", "/storage/emulated/0") ?: "/storage/emulated/0",
-            readOnly = prefs.getBoolean("srv_ro", false),
+            rootPath = prefs.getString("srv_root", null).orEmpty().takeIf { it.startsWith("content://") }.orEmpty(),
+            readOnly = prefs.getBoolean("srv_ro", true),
         )
     }
 

@@ -4,7 +4,7 @@ data class ServerConfig(
     val port: Int = 2121,
     val username: String = "swift",
     val password: String = "",
-    val rootPath: String = "/storage/emulated/0",
+    val rootPath: String = "",
     val readOnly: Boolean = false,
 )
 
@@ -16,6 +16,16 @@ data class ClientProfile(
     val label: String = "",
 ) {
     val hostKey: String get() = "${host.trim()}:$port"
+    val driveTitle: String
+        get() {
+            val clean = label.removePrefix("SwiftFTPS-").removePrefix("SwiftFTPS").trim()
+            return when {
+                clean.isNotEmpty() && clean.contains("SSD", ignoreCase = true) -> clean
+                clean.isNotEmpty() -> "$clean SSD"
+                host.isNotBlank() -> "External SSD (${host.trim()})"
+                else -> "External SSD"
+            }
+        }
 }
 
 data class RemoteFile(
@@ -73,7 +83,9 @@ data class DiscoveredServer(
     val serviceName: String,
     val host: String,
     val port: Int,
-)
+) {
+    val displayName: String get() = serviceName.removePrefix("SwiftFTPS-").trim().ifBlank { serviceName }
+}
 
 data class PairingRequest(
     val id: String,
@@ -86,6 +98,8 @@ data class MountState(
     val isMounted: Boolean = false,
     val profile: ClientProfile? = null,
     val certFingerprint: String = "",
+    val availableBytes: Long? = null,
+    val capacityBytes: Long? = null,
     val statusMessage: String = "Disconnected",
     val error: String? = null,
 )

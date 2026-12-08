@@ -87,6 +87,7 @@ class FtpsLoopbackTest {
             assertEquals("tester", pairedProfile.username)
             assertEquals("secret-password", pairedProfile.password)
             assertEquals(serverFp, pairedFp)
+            assertTrue(pairedProfile.driveTitle.contains("SSD"))
 
             // 1. Plaintext USER must be rejected with 534
             Socket("127.0.0.1", freePort).use { raw ->
@@ -122,6 +123,9 @@ class FtpsLoopbackTest {
             assertEquals(1, entries.size)
             assertEquals("sample.mp4", entries[0].name)
             assertEquals(payload.size.toLong(), entries[0].size)
+
+            val space = client.queryStorageSpace()
+            assertTrue("Expected positive storage capacity from XDSK", space != null && space.second > 0L && space.first >= 0L)
 
             // Random-access seek to middle of 1 MB file
             val seekOffset = 600_000L

@@ -6,11 +6,11 @@ import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.BufferedReader
 import java.io.BufferedWriter
-import java.io.File
-import java.io.FileOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
-import java.io.RandomAccessFile
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.NetworkInterface
@@ -37,19 +37,27 @@ import javax.net.ssl.SSLSocket
  * Security guarantees:
  * - Plaintext USER/PASS is rejected (`534 Policy requires AUTH TLS`).
  * - Unencrypted data transfers are rejected (`522 Policy requires PROT P`).
- * - All paths are canonicalized and strictly jailed inside [config.rootPath].
+ * - Paths are resolved within the configured storage root.
  *
  * Performance tuning for 4K video streaming:
  * - 512 KB TCP send/receive buffers + `TCP_NODELAY`.
- * - 256 KB streaming chunk transfers via `RandomAccessFile` with instant `REST <offset>` seeking.
+ * - 256 KB streaming chunks with `REST <offset>` seeking.
  * - Full `EPSV` + `PASV`, `MLSD`, `MLST`, `SIZE`, `MDTM`, `RETR`, `STOR`, `MKD`, `DELE`, `RMD`, `RNFR`/`RNTO`.
  */
-class FtpsServer(
+class FtpsServer internal constructor(
+    private val storage: ServerStorage,
     private val config: ServerConfig,
     private val sslContext: SSLContext,
     private val onStatsChanged: (activeClients: Int, totalBytes: Long) -> Unit = { _, _ -> },
     private val onPairingRequest: ((deviceName: String, remoteIp: String) -> Boolean)? = null,
 ) {
+    constructor(
+        config: ServerConfig,
+        sslContext: SSLContext,
+        onStatsChanged: (activeClients: Int, totalBytes: Long) -> Unit = { _, _ -> },
+        onPairingRequest: ((deviceName: String, remoteIp: String) -> Boolean)? = null,
+    ) : this(LocalServerStorage(config.rootPath), config, sslContext, onStatsChanged, onPairingRequest)
+
     private val running = AtomicBoolean(false)
     private val activeClients = AtomicInteger(0)
     private val totalBytes = AtomicLong(0L)
@@ -58,8 +66,6 @@ class FtpsServer(
     private var serverSocket: ServerSocket? = null
     private var acceptThread: Thread? = null
     private var executor: ExecutorService? = null
-
-    private val rootCanonical: File = File(config.rootPath).canonicalFile
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
@@ -115,9 +121,9 @@ class FtpsServer(
         var dataProtected = false
         var pendingUser: String? = null
         var authenticated = false
-        var currentDir = rootCanonical
+        var currentDir = StoragePath.ROOT
         var restOffset = 0L
-        var renameFrom: File? = null
+        var renameFrom: StoragePath? = null
         var passiveServer: ServerSocket? = null
 
         fun send(line: String) {
@@ -167,28 +173,15 @@ class FtpsServer(
             }
         }
 
-        fun resolvePath(arg: String?): File? {
-            if (arg.isNullOrBlank()) return currentDir
-            val raw = if (arg.startsWith("/")) {
-                File(rootCanonical, arg.removePrefix("/"))
-            } else {
-                File(currentDir, arg)
+        fun transfer(input: InputStream, output: OutputStream) {
+            val buffer = ByteArray(STREAM_BUF_SIZE)
+            while (running.get()) {
+                val count = input.read(buffer)
+                if (count <= 0) break
+                output.write(buffer, 0, count)
+                onStatsChanged(activeClients.get(), totalBytes.addAndGet(count.toLong()))
             }
-            val canonical = try { raw.canonicalFile } catch (_: Exception) { return null }
-            val rootPath = rootCanonical.path
-            val targetPath = canonical.path
-            return if (targetPath == rootPath || targetPath.startsWith("$rootPath/")) {
-                canonical
-            } else {
-                null
-            }
-        }
-
-        fun virtualPath(file: File): String {
-            val rootPath = rootCanonical.path
-            val targetPath = file.canonicalPath
-            if (targetPath == rootPath) return "/"
-            return targetPath.removePrefix(rootPath).ifEmpty { "/" }
+            output.flush()
         }
 
         try {
@@ -254,6 +247,8 @@ class FtpsServer(
                         send(" MLST type*;size*;modify*;perm*;")
                         send(" MLSD")
                         send(" XPAIR")
+                        send(" XDSK")
+                        send(" AVBL")
                         send("211 End")
                     }
 
@@ -322,297 +317,180 @@ class FtpsServer(
                             send("530 Please login with USER and PASS")
                             continue
                         }
-                        when (cmd) {
-                            "TYPE" -> send("200 Type set to $arg")
-                            "PWD", "XPWD" -> send("257 \"${virtualPath(currentDir)}\" is current directory")
-                            "CWD", "XCWD" -> {
-                                val target = resolvePath(arg)
-                                if (target != null && target.exists() && target.isDirectory) {
-                                    currentDir = target
+                        try {
+                            when (cmd) {
+                                "TYPE" -> send("200 Type set to $arg")
+                                "PWD", "XPWD" -> send("257 \"${currentDir.value}\" is current directory")
+                                "CWD", "XCWD", "CDUP", "XCUP" -> {
+                                    val target = if (cmd == "CDUP" || cmd == "XCUP") currentDir.parent else currentDir.resolve(arg)
+                                    if (storage.stat(target)?.isDirectory == true) {
+                                        currentDir = target
+                                        restOffset = 0L
+                                        send("250 Directory changed to ${currentDir.value}")
+                                    } else {
+                                        send("550 Directory not found")
+                                    }
+                                }
+                                "SIZE", "MDTM" -> {
+                                    val file = storage.stat(currentDir.resolve(arg))
+                                    when {
+                                        file == null -> send("550 File not found")
+                                        cmd == "MDTM" -> send("213 ${formatMlsdTime(file.lastModifiedMillis)}")
+                                        file.isDirectory -> send("550 Expected a file")
+                                        else -> send("213 ${file.size}")
+                                    }
+                                }
+                                "XDSK" -> {
+                                    val space = storage.storageSpace()
+                                    if (space != null) send("213 ${space.first} ${space.second}")
+                                    else send("550 Storage space unavailable")
+                                }
+                                "AVBL" -> {
+                                    val space = storage.storageSpace()
+                                    if (space != null) send("213 ${space.first}")
+                                    else send("550 Storage space unavailable")
+                                }
+                                "REST" -> {
+                                    val parsed = arg.toLongOrNull()
+                                    if (parsed != null && parsed >= 0L) {
+                                        restOffset = parsed
+                                        send("350 Restarting at $restOffset")
+                                    } else {
+                                        send("501 Invalid REST offset")
+                                    }
+                                }
+                                "EPSV" -> {
+                                    closePassive()
+                                    val ps = ServerSocket(0, 8, socket.localAddress)
+                                    ps.reuseAddress = true
+                                    passiveServer = ps
+                                    send("229 Entering Extended Passive Mode (|||${ps.localPort}|)")
+                                }
+                                "PASV" -> {
+                                    closePassive()
+                                    val localAddr = socket.localAddress
+                                    val ps = ServerSocket(0, 8, localAddr)
+                                    ps.reuseAddress = true
+                                    passiveServer = ps
+                                    val ipBytes = if (localAddr is Inet4Address) {
+                                        localAddr.address
+                                    } else {
+                                        InetAddress.getByName(getLocalIpv4Addresses().firstOrNull() ?: "127.0.0.1").address
+                                    }
+                                    val p1 = (ps.localPort shr 8) and 0xFF
+                                    val p2 = ps.localPort and 0xFF
+                                    val ipTuple = ipBytes.joinToString(",") { (it.toInt() and 0xFF).toString() }
+                                    send("227 Entering Passive Mode ($ipTuple,$p1,$p2)")
+                                }
+                                "MLST" -> {
+                                    val file = storage.stat(currentDir.resolve(arg))
+                                    if (file != null) {
+                                        send("250-Listing ${file.path}")
+                                        send(" ${formatMlsdEntry(file)}")
+                                        send("250 End")
+                                    } else {
+                                        send("550 Not found")
+                                    }
+                                }
+                                "MLSD", "LIST" -> {
+                                    val cleanArg = if (cmd == "LIST" && arg.startsWith("-")) arg.substringAfter(' ', "") else arg
+                                    val path = currentDir.resolve(cleanArg)
+                                    val file = storage.stat(path)
+                                    if (file == null || (cmd == "MLSD" && !file.isDirectory)) {
+                                        send("550 Not found")
+                                        continue
+                                    }
+                                    val entries = when {
+                                        !file.isDirectory -> listOf(file)
+                                        cmd == "MLSD" -> storage.list(path).sortedWith(
+                                            compareByDescending<RemoteFile> { it.isDirectory }.thenBy { it.name.lowercase(Locale.US) }
+                                        )
+                                        else -> storage.list(path).sortedBy { it.name.lowercase(Locale.US) }
+                                    }
+                                    send("150 Opening TLS data connection for $cmd")
+                                    val data = openDataSocket() ?: continue
+                                    try {
+                                        data.use { ds ->
+                                            val out = BufferedWriter(OutputStreamWriter(ds.outputStream, StandardCharsets.UTF_8))
+                                            for (entry in entries) {
+                                                out.write(if (cmd == "MLSD") formatMlsdEntry(entry) else formatUnixListEntry(entry))
+                                                out.write("\r\n")
+                                            }
+                                            out.flush()
+                                        }
+                                        send("226 Transfer complete")
+                                    } catch (_: IOException) {
+                                        send("426 Transfer aborted")
+                                    }
+                                }
+                                "RETR", "STOR" -> {
+                                    val offset = restOffset
                                     restOffset = 0L
-                                    send("250 Directory changed to ${virtualPath(currentDir)}")
-                                } else {
-                                    send("550 Directory not found")
-                                }
-                            }
-                            "CDUP", "XCUP" -> {
-                                val parent = currentDir.parentFile
-                                if (parent != null && resolvePath(virtualPath(parent)) != null) {
-                                    currentDir = parent.canonicalFile
-                                } else {
-                                    currentDir = rootCanonical
-                                }
-                                send("250 Directory changed to ${virtualPath(currentDir)}")
-                            }
-                            "SIZE" -> {
-                                val target = resolvePath(arg)
-                                if (target != null && target.exists() && target.isFile) {
-                                    send("213 ${target.length()}")
-                                } else {
-                                    send("550 File not found")
-                                }
-                            }
-                            "MDTM" -> {
-                                val target = resolvePath(arg)
-                                if (target != null && target.exists()) {
-                                    send("213 ${formatMlsdTime(target.lastModified())}")
-                                } else {
-                                    send("550 File not found")
-                                }
-                            }
-                            "REST" -> {
-                                val parsed = arg.toLongOrNull()
-                                if (parsed != null && parsed >= 0L) {
-                                    restOffset = parsed
-                                    send("350 Restarting at $restOffset")
-                                } else {
-                                    send("501 Invalid REST offset")
-                                }
-                            }
-                            "EPSV" -> {
-                                closePassive()
-                                val ps = ServerSocket(0, 8, socket.localAddress)
-                                ps.reuseAddress = true
-                                passiveServer = ps
-                                send("229 Entering Extended Passive Mode (|||${ps.localPort}|)")
-                            }
-                            "PASV" -> {
-                                closePassive()
-                                val localAddr = socket.localAddress
-                                val ps = ServerSocket(0, 8, localAddr)
-                                ps.reuseAddress = true
-                                passiveServer = ps
-                                val ipBytes = if (localAddr is Inet4Address) {
-                                    localAddr.address
-                                } else {
-                                    InetAddress.getByName(getLocalIpv4Addresses().firstOrNull() ?: "127.0.0.1").address
-                                }
-                                val p1 = (ps.localPort shr 8) and 0xFF
-                                val p2 = ps.localPort and 0xFF
-                                val ipTuple = ipBytes.joinToString(",") { (it.toInt() and 0xFF).toString() }
-                                send("227 Entering Passive Mode ($ipTuple,$p1,$p2)")
-                            }
-                            "MLST" -> {
-                                val target = resolvePath(arg.ifBlank { null })
-                                if (target != null && target.exists()) {
-                                    send("250-Listing ${virtualPath(target)}")
-                                    send(" ${formatMlsdEntry(target, useFullName = false)}")
-                                    send("250 End")
-                                } else {
-                                    send("550 Not found")
-                                }
-                            }
-                            "MLSD" -> {
-                                val dir = resolvePath(arg.ifBlank { null })
-                                if (dir == null || !dir.exists() || !dir.isDirectory) {
-                                    send("550 Directory not found")
-                                } else {
-                                    send("150 Opening TLS data connection for MLSD")
-                                    val dataSock = openDataSocket()
-                                    if (dataSock != null) {
-                                        try {
-                                            dataSock.use { ds ->
-                                                val out = BufferedWriter(OutputStreamWriter(ds.outputStream, StandardCharsets.UTF_8))
-                                                val entries = dir.listFiles()?.sortedWith(
-                                                    compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase(Locale.US) }
-                                                ).orEmpty()
-                                                for (entry in entries) {
-                                                    out.write(formatMlsdEntry(entry, useFullName = false))
-                                                    out.write("\r\n")
-                                                }
-                                                out.flush()
-                                            }
-                                            send("226 Transfer complete")
-                                        } catch (e: Exception) {
-                                            Log.w(TAG, "MLSD error", e)
-                                            send("426 Transfer aborted")
-                                        }
+                                    if (cmd == "STOR" && config.readOnly) {
+                                        send("550 Server is in read-only mode")
+                                        continue
                                     }
-                                }
-                            }
-                            "LIST" -> {
-                                val cleanArg = arg.trim().let { if (it.startsWith("-")) it.substringAfter(' ', "") else it }
-                                val dir = resolvePath(cleanArg.ifBlank { null })
-                                if (dir == null || !dir.exists()) {
-                                    send("550 Not found")
-                                } else {
-                                    send("150 Opening TLS data connection for LIST")
-                                    val dataSock = openDataSocket()
-                                    if (dataSock != null) {
-                                        try {
-                                            dataSock.use { ds ->
-                                                val out = BufferedWriter(OutputStreamWriter(ds.outputStream, StandardCharsets.UTF_8))
-                                                val entries = if (dir.isDirectory) {
-                                                    dir.listFiles()?.sortedBy { it.name.lowercase(Locale.US) }.orEmpty()
-                                                } else {
-                                                    listOf(dir)
-                                                }
-                                                for (entry in entries) {
-                                                    out.write(formatUnixListEntry(entry))
-                                                    out.write("\r\n")
-                                                }
-                                                out.flush()
-                                            }
-                                            send("226 Transfer complete")
-                                        } catch (e: Exception) {
-                                            send("426 Transfer aborted")
-                                        }
+                                    val path = currentDir.resolve(arg)
+                                    val file = storage.stat(path)
+                                    if (arg.isEmpty() || path.isRoot || file?.isDirectory == true || (file == null && cmd == "RETR")) {
+                                        send("550 File unavailable")
+                                        continue
                                     }
-                                }
-                            }
-                            "RETR" -> {
-                                val file = resolvePath(arg)
-                                val startOffset = restOffset
-                                restOffset = 0L
-                                if (file == null || !file.exists() || !file.isFile) {
-                                    send("550 File not found")
-                                } else {
-                                    send("150 Opening TLS data connection for ${file.name} (${file.length()} bytes)")
-                                    val dataSock = openDataSocket()
-                                    if (dataSock != null) {
-                                        try {
-                                            dataSock.use { ds ->
-                                                val out = BufferedOutputStream(ds.outputStream, STREAM_BUF_SIZE)
-                                                RandomAccessFile(file, "r").use { raf ->
-                                                    if (startOffset > 0L && startOffset < raf.length()) {
-                                                        raf.seek(startOffset)
-                                                    } else if (startOffset >= raf.length()) {
-                                                        raf.seek(raf.length())
-                                                    }
-                                                    val buf = ByteArray(STREAM_BUF_SIZE)
-                                                    while (running.get()) {
-                                                        val n = raf.read(buf)
-                                                        if (n <= 0) break
-                                                        out.write(buf, 0, n)
-                                                        val updated = totalBytes.addAndGet(n.toLong())
-                                                        onStatsChanged(activeClients.get(), updated)
-                                                    }
-                                                    out.flush()
+                                    send("150 Opening TLS data connection for $cmd")
+                                    val data = openDataSocket() ?: continue
+                                    try {
+                                        data.use { ds ->
+                                            if (cmd == "RETR") {
+                                                storage.read(path, offset).use { input ->
+                                                    transfer(input, BufferedOutputStream(ds.outputStream, STREAM_BUF_SIZE))
+                                                }
+                                            } else {
+                                                storage.write(path, offset).use { output ->
+                                                    transfer(BufferedInputStream(ds.inputStream, STREAM_BUF_SIZE), output)
                                                 }
                                             }
-                                            send("226 Transfer complete")
-                                        } catch (_: SocketException) {
-                                            // Normal when video player seeks and closes previous stream
-                                            send("426 Connection closed; transfer aborted")
-                                        } catch (e: Exception) {
-                                            Log.w(TAG, "RETR error", e)
-                                            send("426 Transfer aborted")
                                         }
+                                        send("226 Transfer complete")
+                                    } catch (_: Exception) {
+                                        send("426 Transfer aborted")
                                     }
                                 }
-                            }
-                            "STOR" -> {
-                                if (config.readOnly) {
-                                    send("550 Server is in read-only mode")
-                                    continue
-                                }
-                                val file = resolvePath(arg)
-                                val startOffset = restOffset
-                                restOffset = 0L
-                                if (file == null) {
-                                    send("550 Invalid path")
-                                } else {
-                                    file.parentFile?.mkdirs()
-                                    send("150 Opening TLS data connection for STOR ${file.name}")
-                                    val dataSock = openDataSocket()
-                                    if (dataSock != null) {
-                                        try {
-                                            dataSock.use { ds ->
-                                                val input = BufferedInputStream(ds.inputStream, STREAM_BUF_SIZE)
-                                                val buf = ByteArray(STREAM_BUF_SIZE)
-                                                if (startOffset > 0L) {
-                                                    RandomAccessFile(file, "rw").use { raf ->
-                                                        raf.seek(startOffset)
-                                                        while (running.get()) {
-                                                            val n = input.read(buf)
-                                                            if (n <= 0) break
-                                                            raf.write(buf, 0, n)
-                                                            onStatsChanged(activeClients.get(), totalBytes.addAndGet(n.toLong()))
-                                                        }
-                                                    }
-                                                } else {
-                                                    FileOutputStream(file).use { fos ->
-                                                        while (running.get()) {
-                                                            val n = input.read(buf)
-                                                            if (n <= 0) break
-                                                            fos.write(buf, 0, n)
-                                                            onStatsChanged(activeClients.get(), totalBytes.addAndGet(n.toLong()))
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            send("226 Transfer complete")
-                                        } catch (e: Exception) {
-                                            Log.w(TAG, "STOR error", e)
-                                            send("426 Transfer aborted")
-                                        }
+                                "MKD", "XMKD", "DELE", "RMD", "XRMD", "RNFR", "RNTO" -> {
+                                    val from = renameFrom
+                                    renameFrom = null
+                                    if (config.readOnly) {
+                                        send("550 Server is in read-only mode")
+                                        continue
+                                    }
+                                    val path = currentDir.resolve(arg)
+                                    if (arg.isEmpty() || path.isRoot) {
+                                        send("550 Invalid path")
+                                        continue
+                                    }
+                                    when (cmd) {
+                                        "MKD", "XMKD" -> if (storage.mkdir(path)) {
+                                            send("257 \"${path.value}\" directory created")
+                                        } else send("550 Failed to create directory")
+                                        "RNFR" -> if (storage.stat(path) != null) {
+                                            renameFrom = path
+                                            send("350 Ready for RNTO")
+                                        } else send("550 Source not found")
+                                        "RNTO" -> if (from != null && storage.rename(from, path)) {
+                                            send("250 Renamed successfully")
+                                        } else send("550 Rename failed")
+                                        else -> if (storage.delete(path, directory = cmd != "DELE")) {
+                                            send("250 Deleted")
+                                        } else send("550 Failed to delete")
                                     }
                                 }
-                            }
-                            "MKD", "XMKD" -> {
-                                if (config.readOnly) {
-                                    send("550 Server is in read-only mode")
-                                } else {
-                                    val dir = resolvePath(arg)
-                                    if (dir != null && (dir.exists() || dir.mkdirs())) {
-                                        send("257 \"${virtualPath(dir)}\" directory created")
-                                    } else {
-                                        send("550 Failed to create directory")
-                                    }
+                                "ABOR" -> {
+                                    closePassive()
+                                    send("226 ABOR complete")
                                 }
+                                else -> send("502 Command $cmd not implemented")
                             }
-                            "DELE" -> {
-                                if (config.readOnly) {
-                                    send("550 Server is in read-only mode")
-                                } else {
-                                    val target = resolvePath(arg)
-                                    if (target != null && target.isFile && target.delete()) {
-                                        send("250 File deleted")
-                                    } else {
-                                        send("550 Failed to delete file")
-                                    }
-                                }
-                            }
-                            "RMD", "XRMD" -> {
-                                if (config.readOnly) {
-                                    send("550 Server is in read-only mode")
-                                } else {
-                                    val target = resolvePath(arg)
-                                    if (target != null && target != rootCanonical && target.isDirectory && target.deleteRecursively()) {
-                                        send("250 Directory removed")
-                                    } else {
-                                        send("550 Failed to remove directory")
-                                    }
-                                }
-                            }
-                            "RNFR" -> {
-                                if (config.readOnly) {
-                                    send("550 Server is in read-only mode")
-                                } else {
-                                    val target = resolvePath(arg)
-                                    if (target != null && target.exists() && target != rootCanonical) {
-                                        renameFrom = target
-                                        send("350 Ready for RNTO")
-                                    } else {
-                                        send("550 Source not found")
-                                    }
-                                }
-                            }
-                            "RNTO" -> {
-                                val from = renameFrom
-                                renameFrom = null
-                                val to = resolvePath(arg)
-                                if (from != null && to != null && from.renameTo(to)) {
-                                    send("250 Renamed successfully")
-                                } else {
-                                    send("550 Rename failed")
-                                }
-                            }
-                            "ABOR" -> {
-                                closePassive()
-                                send("226 ABOR complete")
-                            }
-                            else -> send("502 Command $cmd not implemented")
+                        } catch (_: Exception) {
+                            send("550 Shared file or folder unavailable")
                         }
                     }
                 }
@@ -628,26 +506,26 @@ class FtpsServer(
         }
     }
 
-    private fun formatMlsdEntry(file: File, useFullName: Boolean): String {
+    private fun formatMlsdEntry(file: RemoteFile): String {
         val type = if (file.isDirectory) "dir" else "file"
         val perm = if (config.readOnly) {
             if (file.isDirectory) "el" else "r"
         } else {
             if (file.isDirectory) "elcmpdf" else "radfw"
         }
-        val modify = formatMlsdTime(file.lastModified())
-        val sizePart = if (file.isFile) "size=${file.length()};" else ""
-        val name = if (useFullName) file.path else file.name
+        val modify = formatMlsdTime(file.lastModifiedMillis)
+        val sizePart = if (!file.isDirectory) "size=${file.size};" else ""
+        val name = file.name.ifEmpty { "/" }
         return "type=$type;${sizePart}modify=$modify;perm=$perm; $name"
     }
 
-    private fun formatUnixListEntry(file: File): String {
+    private fun formatUnixListEntry(file: RemoteFile): String {
         val perms = if (file.isDirectory) "drwxr-xr-x" else "-rw-r--r--"
-        val size = if (file.isFile) file.length() else 0L
+        val size = if (!file.isDirectory) file.size else 0L
         val fmt = SimpleDateFormat("MMM dd HH:mm", Locale.US).apply {
             timeZone = TimeZone.getTimeZone("UTC")
         }
-        return "$perms 1 owner group $size ${fmt.format(Date(file.lastModified()))} ${file.name}"
+        return "$perms 1 owner group $size ${fmt.format(Date(file.lastModifiedMillis))} ${file.name}"
     }
 
     private fun formatMlsdTime(millis: Long): String {

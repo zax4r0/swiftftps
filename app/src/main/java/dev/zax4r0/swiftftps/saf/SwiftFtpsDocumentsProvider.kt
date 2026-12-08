@@ -14,10 +14,12 @@ import android.provider.DocumentsContract.Document
 import android.provider.DocumentsContract.Root
 import android.provider.DocumentsProvider
 import android.util.Log
+import dev.zax4r0.swiftftps.R
 import dev.zax4r0.swiftftps.data.AppRepository
 import dev.zax4r0.swiftftps.protocol.FtpsClient
 import dev.zax4r0.swiftftps.protocol.RemoteFile
 import java.io.FileNotFoundException
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
@@ -51,8 +53,12 @@ class SwiftFtpsDocumentsProvider : DocumentsProvider() {
             return result
         }
 
-        val title = profile.label.ifBlank { "SwiftFTPS" }
-        val summary = "TLS 1.3 • ${profile.host}:${profile.port}"
+        val title = profile.driveTitle
+        val summary = if (mount.availableBytes != null) {
+            "External SSD • ${formatSpace(mount.availableBytes)} free"
+        } else {
+            "External SSD • ${profile.host}"
+        }
         result.newRow().apply {
             add(Root.COLUMN_ROOT_ID, ROOT_ID)
             add(Root.COLUMN_DOCUMENT_ID, ROOT_DOC_ID)
@@ -60,10 +66,82 @@ class SwiftFtpsDocumentsProvider : DocumentsProvider() {
             add(Root.COLUMN_SUMMARY, summary)
             add(
                 Root.COLUMN_FLAGS,
-                Root.FLAG_SUPPORTS_CREATE or Root.FLAG_SUPPORTS_IS_CHILD
+                Root.FLAG_LOCAL_ONLY or
+                    Root.FLAG_SUPPORTS_CREATE or
+                    Root.FLAG_SUPPORTS_IS_CHILD or
+                    Root.FLAG_SUPPORTS_EJECT or
+                    Root.FLAG_SUPPORTS_SEARCH
             )
-            add(Root.COLUMN_ICON, android.R.drawable.ic_menu_share)
+            add(Root.COLUMN_ICON, R.drawable.ic_external_ssd)
             add(Root.COLUMN_MIME_TYPES, "*/*")
+            add(Root.COLUMN_AVAILABLE_BYTES, mount.availableBytes)
+            add(Root.COLUMN_CAPACITY_BYTES, mount.capacityBytes)
+        }
+        return result
+    }
+
+    override fun ejectRoot(rootId: String) {
+        if (rootId == ROOT_ID || rootId == LEGACY_ROOT_ID) {
+            val ctx = context ?: return
+            AppRepository.get(ctx).unmount()
+        }
+    }
+
+    override fun findDocumentPath(
+        parentDocumentId: String?,
+        childDocumentId: String,
+    ): DocumentsContract.Path {
+        val startPath = parentDocumentId?.let(::docIdToPath) ?: "/"
+        val childPath = docIdToPath(childDocumentId)
+        if (startPath != "/" && childPath != startPath && !childPath.startsWith("$startPath/")) {
+            throw FileNotFoundException("$childDocumentId is not under $parentDocumentId")
+        }
+        val path = mutableListOf(pathToDocId(startPath))
+        if (childPath != startPath) {
+            val relative = if (startPath == "/") childPath.removePrefix("/") else childPath.removePrefix("$startPath/")
+            var current = startPath
+            for (segment in relative.split('/').filter { it.isNotEmpty() }) {
+                current = if (current == "/") "/$segment" else "$current/$segment"
+                path.add(pathToDocId(current))
+            }
+        }
+        return DocumentsContract.Path(if (parentDocumentId == null) ROOT_ID else null, path)
+    }
+
+    override fun querySearchDocuments(
+        rootId: String,
+        query: String,
+        projection: Array<out String>?,
+    ): Cursor {
+        val result = MatrixCursor(projection ?: DEFAULT_DOCUMENT_PROJECTION)
+        if (rootId != ROOT_ID && rootId != LEGACY_ROOT_ID) return result
+        val needle = query.trim()
+        if (needle.isEmpty()) return result
+        val client = activeClientOrThrow()
+        val matches = LinkedHashMap<String, RemoteFile>()
+        val topLevel = runCatching { client.listDirectory("/") }.getOrDefault(emptyList())
+        for (item in topLevel) {
+            fileCache[item.path] = item
+            if (item.name.contains(needle, ignoreCase = true)) {
+                matches[item.path] = item
+            }
+        }
+        for (dir in topLevel.filter { it.isDirectory }.take(24)) {
+            val children = runCatching { client.listDirectory(dir.path) }.getOrDefault(emptyList())
+            for (child in children) {
+                fileCache[child.path] = child
+                if (child.name.contains(needle, ignoreCase = true)) {
+                    matches[child.path] = child
+                }
+            }
+        }
+        for (cached in fileCache.values) {
+            if (cached.path != "/" && cached.name.contains(needle, ignoreCase = true)) {
+                matches.putIfAbsent(cached.path, cached)
+            }
+        }
+        for (match in matches.values) {
+            includeFile(result, match)
         }
         return result
     }
@@ -193,6 +271,23 @@ class SwiftFtpsDocumentsProvider : DocumentsProvider() {
         return pathToDocId(newPath)
     }
 
+    override fun moveDocument(
+        sourceDocumentId: String,
+        sourceParentDocumentId: String,
+        targetParentDocumentId: String,
+    ): String {
+        val client = activeClientOrThrow()
+        val sourcePath = docIdToPath(sourceDocumentId)
+        if (sourcePath == "/") throw FileNotFoundException("Cannot move drive root")
+        val name = FtpsClient.nameOf(sourcePath)
+        val targetParentPath = docIdToPath(targetParentDocumentId)
+        val targetPath = if (targetParentPath == "/") "/$name" else "$targetParentPath/$name"
+        client.rename(sourcePath, targetPath)
+        fileCache.remove(sourcePath)
+        fileCache.remove(targetPath)
+        return pathToDocId(targetPath)
+    }
+
     private fun resolveRemoteFile(path: String): RemoteFile? {
         if (path == "/") {
             return RemoteFile("/", "/", true, 0L, System.currentTimeMillis())
@@ -212,14 +307,25 @@ class SwiftFtpsDocumentsProvider : DocumentsProvider() {
     }
 
     private fun includeFile(cursor: MatrixCursor, file: RemoteFile) {
-        val flags = if (file.isDirectory) {
-            Document.FLAG_DIR_SUPPORTS_CREATE or Document.FLAG_SUPPORTS_DELETE or Document.FLAG_SUPPORTS_RENAME
+        val flags = when {
+            file.path == "/" -> Document.FLAG_DIR_SUPPORTS_CREATE
+            file.isDirectory -> Document.FLAG_DIR_SUPPORTS_CREATE or
+                Document.FLAG_SUPPORTS_DELETE or
+                Document.FLAG_SUPPORTS_RENAME or
+                Document.FLAG_SUPPORTS_MOVE
+            else -> Document.FLAG_SUPPORTS_WRITE or
+                Document.FLAG_SUPPORTS_DELETE or
+                Document.FLAG_SUPPORTS_RENAME or
+                Document.FLAG_SUPPORTS_MOVE
+        }
+        val displayName = if (file.path == "/") {
+            context?.let { AppRepository.get(it).mountState.value.profile?.driveTitle } ?: "External SSD"
         } else {
-            Document.FLAG_SUPPORTS_WRITE or Document.FLAG_SUPPORTS_DELETE or Document.FLAG_SUPPORTS_RENAME
+            file.name
         }
         cursor.newRow().apply {
             add(Document.COLUMN_DOCUMENT_ID, pathToDocId(file.path))
-            add(Document.COLUMN_DISPLAY_NAME, if (file.path == "/") "SwiftFTPS Root" else file.name)
+            add(Document.COLUMN_DISPLAY_NAME, displayName)
             add(Document.COLUMN_MIME_TYPE, file.mimeType)
             add(Document.COLUMN_SIZE, if (file.isDirectory) null else file.size)
             add(Document.COLUMN_LAST_MODIFIED, file.lastModifiedMillis)
@@ -230,13 +336,21 @@ class SwiftFtpsDocumentsProvider : DocumentsProvider() {
     private fun activeClientOrThrow(): FtpsClient {
         val ctx = context ?: throw FileNotFoundException("Provider has no context")
         return AppRepository.get(ctx).activeClient
-            ?: throw FileNotFoundException("SwiftFTPS is not currently mounted")
+            ?: throw FileNotFoundException("External SSD is not currently mounted")
+    }
+
+    private fun formatSpace(bytes: Long): String = when {
+        bytes >= 1024L * 1024 * 1024 -> String.format(Locale.US, "%.1f GB", bytes / (1024.0 * 1024 * 1024))
+        bytes >= 1024L * 1024 -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024))
+        bytes >= 1024L -> String.format(Locale.US, "%.0f KB", bytes / 1024.0)
+        else -> "$bytes B"
     }
 
     companion object {
         const val AUTHORITY = "dev.zax4r0.swiftftps.documents"
-        private const val ROOT_ID = "swiftftps_root"
-        private const val ROOT_DOC_ID = "ftps:/"
+        private const val ROOT_ID = "external_ssd"
+        private const val LEGACY_ROOT_ID = "swiftftps_root"
+        private const val ROOT_DOC_ID = "ssd:/"
         private const val TAG = "SwiftFtpsDocProvider"
 
         private val DEFAULT_ROOT_PROJECTION = arrayOf(
@@ -247,6 +361,8 @@ class SwiftFtpsDocumentsProvider : DocumentsProvider() {
             Root.COLUMN_FLAGS,
             Root.COLUMN_ICON,
             Root.COLUMN_MIME_TYPES,
+            Root.COLUMN_AVAILABLE_BYTES,
+            Root.COLUMN_CAPACITY_BYTES,
         )
 
         private val DEFAULT_DOCUMENT_PROJECTION = arrayOf(
@@ -258,10 +374,10 @@ class SwiftFtpsDocumentsProvider : DocumentsProvider() {
             Document.COLUMN_FLAGS,
         )
 
-        fun pathToDocId(path: String): String = "ftps:${FtpsClient.normalizeRemotePath(path)}"
+        fun pathToDocId(path: String): String = "ssd:${FtpsClient.normalizeRemotePath(path)}"
 
         fun docIdToPath(docId: String): String =
-            FtpsClient.normalizeRemotePath(docId.removePrefix("ftps:"))
+            FtpsClient.normalizeRemotePath(docId.removePrefix("ssd:").removePrefix("ftps:"))
 
         fun buildDocumentUri(remotePath: String): Uri =
             DocumentsContract.buildDocumentUri(AUTHORITY, pathToDocId(remotePath))

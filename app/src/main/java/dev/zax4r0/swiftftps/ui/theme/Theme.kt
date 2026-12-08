@@ -1,6 +1,5 @@
 package dev.zax4r0.swiftftps.ui.theme
 
-import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -9,12 +8,9 @@ import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -22,46 +18,46 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 private val ExpressiveDarkScheme = darkColorScheme(
-    primary = Color(0xFF8CCBFF),
-    onPrimary = Color(0xFF003352),
-    primaryContainer = Color(0xFF004B74),
-    onPrimaryContainer = Color(0xFFCAE6FF),
-    secondary = Color(0xFFB7C9DC),
-    onSecondary = Color(0xFF213241),
-    secondaryContainer = Color(0xFF384958),
-    onSecondaryContainer = Color(0xFFD3E5F8),
+    primary = Color(0xFFBDC3FF),
+    onPrimary = Color(0xFF202C78),
+    primaryContainer = Color(0xFF2D376E),
+    onPrimaryContainer = Color(0xFFE0E5FF),
+    secondary = Color(0xFFC2C6DC),
+    onSecondary = Color(0xFF292F45),
+    secondaryContainer = Color(0xFF404665),
+    onSecondaryContainer = Color(0xFFD7DDFA),
     tertiary = Color(0xFFD3BFE8),
     onTertiary = Color(0xFF39294B),
     tertiaryContainer = Color(0xFF504063),
     onTertiaryContainer = Color(0xFFEFDBFF),
-    surface = Color(0xFF101418),
-    onSurface = Color(0xFFE0E2E8),
-    surfaceContainerLowest = Color(0xFF0B0E12),
-    surfaceContainerLow = Color(0xFF181C20),
-    surfaceContainer = Color(0xFF1C2024),
-    surfaceContainerHigh = Color(0xFF262A2F),
-    surfaceContainerHighest = Color(0xFF31353A),
+    surface = Color(0xFF151622),
+    onSurface = Color(0xFFE8E8FA),
+    surfaceContainerLowest = Color(0xFF10111A),
+    surfaceContainerLow = Color(0xFF202232),
+    surfaceContainer = Color(0xFF252737),
+    surfaceContainerHigh = Color(0xFF303244),
+    surfaceContainerHighest = Color(0xFF393B50),
 )
 
 private val ExpressiveLightScheme = lightColorScheme(
-    primary = Color(0xFF006398),
+    primary = Color(0xFF3C48AD),
     onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFFCAE6FF),
-    onPrimaryContainer = Color(0xFF001E32),
-    secondary = Color(0xFF506070),
+    primaryContainer = Color(0xFFE0E5FF),
+    onPrimaryContainer = Color(0xFF151E53),
+    secondary = Color(0xFF515976),
     onSecondary = Color(0xFFFFFFFF),
-    secondaryContainer = Color(0xFFD3E5F8),
-    onSecondaryContainer = Color(0xFF0C1D2A),
+    secondaryContainer = Color(0xFFD7DDFA),
+    onSecondaryContainer = Color(0xFF182038),
     tertiary = Color(0xFF67587B),
     onTertiary = Color(0xFFFFFFFF),
     tertiaryContainer = Color(0xFFEFDBFF),
     onTertiaryContainer = Color(0xFF221534),
-    surface = Color(0xFFF7F9FF),
-    onSurface = Color(0xFF181C20),
-    surfaceContainerLow = Color(0xFFF1F4FA),
-    surfaceContainer = Color(0xFFEBEEF4),
-    surfaceContainerHigh = Color(0xFFE5E8EE),
-    surfaceContainerHighest = Color(0xFFDFE3E9),
+    surface = Color(0xFFFBF9FF),
+    onSurface = Color(0xFF161B33),
+    surfaceContainerLow = Color(0xFFF0F1F8),
+    surfaceContainer = Color(0xFFE9EBF5),
+    surfaceContainerHigh = Color(0xFFE1E3EF),
+    surfaceContainerHighest = Color(0xFFDCDDEA),
 )
 
 private val ExpressiveShapes = Shapes(
@@ -124,17 +120,8 @@ fun SwiftFtpsTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit,
 ) {
-    val context = LocalContext.current
-    val colorScheme = when {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        }
-        darkTheme -> ExpressiveDarkScheme
-        else -> ExpressiveLightScheme
-    }
-
     MaterialExpressiveTheme(
-        colorScheme = colorScheme,
+        colorScheme = if (darkTheme) ExpressiveDarkScheme else ExpressiveLightScheme,
         motionScheme = MotionScheme.expressive(),
         shapes = ExpressiveShapes,
         typography = ExpressiveTypography,

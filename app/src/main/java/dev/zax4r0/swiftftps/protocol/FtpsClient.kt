@@ -199,6 +199,24 @@ class FtpsClient(
         }
     }
 
+    fun queryStorageSpace(): Pair<Long, Long>? = runCatching {
+        withControlSession { session ->
+            val reply = session.sendRaw("XDSK")
+            if (reply.code == 213) {
+                val parts = reply.message.removePrefix("213").trim().split(Regex("\\s+"))
+                val avail = parts.getOrNull(0)?.toLongOrNull()
+                val total = parts.getOrNull(1)?.toLongOrNull()
+                if (avail != null && total != null && total > 0L) return@withControlSession avail to total
+            }
+            val avbl = session.sendRaw("AVBL")
+            if (avbl.code == 213) {
+                val avail = avbl.message.removePrefix("213").trim().toLongOrNull()
+                if (avail != null && avail > 0L) return@withControlSession avail to avail
+            }
+            null
+        }
+    }.getOrNull()
+
     /**
      * Opens a dedicated TLS 1.3 streaming connection positioned at [offset] bytes.
      * Each stream owns its own control + data socket so parallel video seeks / thumbnail reads
@@ -474,12 +492,18 @@ class FtpsClient(
                     val user = body.substring(0, splitIdx)
                     val pass = body.substring(splitIdx + 1)
                     try { sendLine(writer, "QUIT") } catch (_: Exception) {}
+                    val cleanLabel = serverLabel.removePrefix("SwiftFTPS-").removePrefix("SwiftFTPS").trim()
+                    val driveLabel = when {
+                        cleanLabel.isEmpty() -> "External SSD (${host.trim()})"
+                        cleanLabel.contains("SSD", ignoreCase = true) -> cleanLabel
+                        else -> "$cleanLabel SSD"
+                    }
                     val profile = ClientProfile(
                         host = host.trim(),
                         port = port,
                         username = user,
                         password = pass,
-                        label = serverLabel.ifBlank { "SwiftFTPS (${host.trim()})" },
+                        label = driveLabel,
                     )
                     return profile to observedFp
                 }

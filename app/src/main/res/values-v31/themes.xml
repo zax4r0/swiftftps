@@ -1,0 +1,6 @@
+<resources>
+    <style name="Theme.SwiftFTPS.Launch" parent="Theme.SwiftFTPS">
+        <item name="android:windowSplashScreenBackground">@color/launch_surface</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/brand_mark</item>
+    </style>
+</resources>

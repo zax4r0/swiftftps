@@ -4,4 +4,8 @@
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
+    <color name="launch_surface">#FBF9FF</color>
+    <style name="Theme.SwiftFTPS.Launch" parent="Theme.SwiftFTPS">
+        <item name="android:windowBackground">@drawable/launch_splash</item>
+    </style>
 </resources>

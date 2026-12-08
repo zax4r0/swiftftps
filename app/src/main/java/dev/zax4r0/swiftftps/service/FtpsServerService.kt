@@ -16,9 +16,11 @@ import androidx.core.app.NotificationCompat
 import dev.zax4r0.swiftftps.MainActivity
 import dev.zax4r0.swiftftps.crypto.TlsCertManager
 import dev.zax4r0.swiftftps.data.AppRepository
+import dev.zax4r0.swiftftps.protocol.DocumentTreeStorage
 import dev.zax4r0.swiftftps.protocol.FtpsServer
 import dev.zax4r0.swiftftps.protocol.NsdDiscoveryManager
 import dev.zax4r0.swiftftps.protocol.ServerState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -27,6 +29,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Sticky foreground service running the strict TLS 1.3 FTPS server with WakeLock + WifiLock
@@ -39,6 +42,7 @@ class FtpsServerService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var speedJob: Job? = null
+    private var startJob: Job? = null
 
     private var lastBytes = 0L
 
@@ -74,106 +78,112 @@ class FtpsServerService : Service() {
     }
 
     private fun startServer() {
-        if (server != null) return
+        if (server != null || startJob?.isActive == true) return
         ensureNotificationChannel()
-
-        val repo = AppRepository.get(applicationContext)
-        val config = repo.serverConfig.value
-        val (sslContext, fingerprint) = TlsCertManager.createServerSslContext(applicationContext)
-        val addresses = FtpsServer.getLocalIpv4Addresses()
-
-        acquireLocks()
-
-        val primaryIp = addresses.firstOrNull() ?: "0.0.0.0"
-        val notification = buildNotification(
-            "ftps://${config.username}@$primaryIp:${config.port}",
-            "TLS 1.3 active • Waiting for connections",
-        )
+        val notification = buildNotification("Starting FTPS server", "Opening shared folder")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
         } else {
             startForeground(NOTIF_ID, notification)
         }
 
-        try {
-            val ftps = FtpsServer(
-                config = config,
-                sslContext = sslContext,
-                onStatsChanged = { clients, bytes ->
-                    val current = repo.serverState.value
-                    repo.updateServerState(
-                        current.copy(
-                            activeClients = clients,
-                            bytesTransferred = bytes,
-                        )
-                    )
-                },
-                onPairingRequest = { deviceName, remoteIp ->
-                    showPairingNotification(deviceName, remoteIp)
-                    try {
-                        repo.requestPairingApproval(deviceName, remoteIp)
-                    } finally {
-                        cancelPairingNotification()
-                    }
-                },
-            )
-            ftps.start()
-            server = ftps
-
-            nsd = NsdDiscoveryManager(applicationContext).also {
-                it.advertiseServer(config.port)
-            }
-
-            repo.updateServerState(
-                ServerState(
-                    isRunning = true,
-                    addresses = addresses,
-                    port = config.port,
-                    certFingerprint = fingerprint,
-                    activeClients = 0,
-                    bytesTransferred = 0L,
-                    speedBytesPerSec = 0L,
-                    error = null,
-                )
-            )
-
-            lastBytes = 0L
-            speedJob = serviceScope.launch {
-                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                while (isActive) {
-                    delay(1000L)
-                    val st = repo.serverState.value
-                    val delta = (st.bytesTransferred - lastBytes).coerceAtLeast(0L)
-                    lastBytes = st.bytesTransferred
-                    val refreshedAddrs = FtpsServer.getLocalIpv4Addresses()
-                    repo.updateServerState(
-                        st.copy(
-                            addresses = refreshedAddrs.ifEmpty { st.addresses },
-                            speedBytesPerSec = delta,
-                        )
-                    )
-                    val ip = refreshedAddrs.firstOrNull() ?: primaryIp
-                    val speedText = if (delta > 0L) {
-                        "${formatSpeed(delta)} • ${st.activeClients} connected"
-                    } else {
-                        "TLS 1.3 active • ${st.activeClients} connected"
-                    }
-                    nm.notify(NOTIF_ID, buildNotification("ftps://${config.username}@$ip:${config.port}", speedText))
+        val repo = AppRepository.get(applicationContext)
+        val config = repo.serverConfig.value
+        startJob = serviceScope.launch(Dispatchers.Main.immediate) {
+            try {
+                val storage = withContext(Dispatchers.IO) {
+                    DocumentTreeStorage(contentResolver, config)
                 }
-            }
-        } catch (e: Exception) {
-            repo.updateServerState(
-                ServerState(
-                    isRunning = false,
-                    error = e.message ?: "Failed to start FTPS server",
+                val (sslContext, fingerprint) = withContext(Dispatchers.IO) {
+                    TlsCertManager.createServerSslContext(applicationContext)
+                }
+                val addresses = FtpsServer.getLocalIpv4Addresses()
+                val primaryIp = addresses.firstOrNull() ?: "0.0.0.0"
+                acquireLocks()
+                val ftps = FtpsServer(
+                    storage = storage,
+                    config = config,
+                    sslContext = sslContext,
+                    onStatsChanged = { clients, bytes ->
+                        val current = repo.serverState.value
+                        repo.updateServerState(
+                            current.copy(
+                                activeClients = clients,
+                                bytesTransferred = bytes,
+                            )
+                        )
+                    },
+                    onPairingRequest = { deviceName, remoteIp ->
+                        showPairingNotification(deviceName, remoteIp)
+                        try {
+                            repo.requestPairingApproval(deviceName, remoteIp)
+                        } finally {
+                            cancelPairingNotification()
+                        }
+                    },
                 )
-            )
-            stopServer()
-            stopSelf()
+                ftps.start()
+                server = ftps
+
+                nsd = NsdDiscoveryManager(applicationContext).also {
+                    it.advertiseServer(config.port)
+                }
+
+                repo.updateServerState(
+                    ServerState(
+                        isRunning = true,
+                        addresses = addresses,
+                        port = config.port,
+                        certFingerprint = fingerprint,
+                        activeClients = 0,
+                        bytesTransferred = 0L,
+                        speedBytesPerSec = 0L,
+                        error = null,
+                    )
+                )
+
+                lastBytes = 0L
+                speedJob = serviceScope.launch {
+                    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                    while (isActive) {
+                        delay(1000L)
+                        val st = repo.serverState.value
+                        val delta = (st.bytesTransferred - lastBytes).coerceAtLeast(0L)
+                        lastBytes = st.bytesTransferred
+                        val refreshedAddrs = FtpsServer.getLocalIpv4Addresses()
+                        repo.updateServerState(
+                            st.copy(
+                                addresses = refreshedAddrs.ifEmpty { st.addresses },
+                                speedBytesPerSec = delta,
+                            )
+                        )
+                        val ip = refreshedAddrs.firstOrNull() ?: primaryIp
+                        val speedText = if (delta > 0L) {
+                            "${formatSpeed(delta)} • ${st.activeClients} connected"
+                        } else {
+                            "TLS 1.3 active • ${st.activeClients} connected"
+                        }
+                        nm.notify(NOTIF_ID, buildNotification("ftps://${config.username}@$ip:${config.port}", speedText))
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                repo.updateServerState(
+                    ServerState(
+                        isRunning = false,
+                        error = e.message ?: "Failed to start FTPS server",
+                    )
+                )
+                stopServer()
+                stopSelf()
+            }
         }
     }
 
     private fun stopServer() {
+        startJob?.cancel()
+        startJob = null
         speedJob?.cancel()
         speedJob = null
         nsd?.stopAdvertising()
