@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Shield + transfer arrows -->
+    <path
+        android:fillColor="#7CC4FF"
+        android:pathData="M54,22 L78,32 V52 C78,68 67.5,81 54,86 C40.5,81 30,68 30,52 V32 Z" />
+    <path
+        android:fillColor="#0D2238"
+        android:pathData="M43,51 L54,40 L65,51 H58 V66 H50 V51 Z" />
+</vector>
