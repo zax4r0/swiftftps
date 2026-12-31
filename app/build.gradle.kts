@@ -86,6 +86,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.bouncycastle:bcpkix-jdk18on:1.80.2")
     implementation("org.bouncycastle:bcprov-jdk18on:1.80.2")
+    implementation("dev.zax4r0.suite:suite-ipc:1.0.0")
 
     testImplementation("junit:junit:4.13.2")
 }

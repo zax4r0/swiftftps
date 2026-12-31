@@ -12,7 +12,10 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
+import dev.zax4r0.suite.ipc.SuiteBroadcaster
+import dev.zax4r0.suite.ipc.SuiteContract
 import dev.zax4r0.swiftftps.MainActivity
 import dev.zax4r0.swiftftps.crypto.TlsCertManager
 import dev.zax4r0.swiftftps.data.AppRepository
@@ -45,6 +48,7 @@ class FtpsServerService : Service() {
     private var startJob: Job? = null
 
     private var lastBytes = 0L
+    private var lastHoldRenewMs: Long = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -124,6 +128,13 @@ class FtpsServerService : Service() {
                 )
                 ftps.start()
                 server = ftps
+                SuiteBroadcaster.acquireHold(
+                    this@FtpsServerService,
+                    SUITE_HOLD_ID,
+                    SuiteContract.HoldFlags.ACTIVE_STREAM,
+                    "FTPS server active",
+                )
+                lastHoldRenewMs = SystemClock.elapsedRealtime()
 
                 nsd = NsdDiscoveryManager(applicationContext).also {
                     it.advertiseServer(config.port)
@@ -150,6 +161,18 @@ class FtpsServerService : Service() {
                         val st = repo.serverState.value
                         val delta = (st.bytesTransferred - lastBytes).coerceAtLeast(0L)
                         lastBytes = st.bytesTransferred
+                        val nowMs = SystemClock.elapsedRealtime()
+                        if ((st.activeClients > 0 || delta > 0L) &&
+                            nowMs - lastHoldRenewMs >= SuiteContract.RECOMMENDED_RENEW_INTERVAL_MS
+                        ) {
+                            SuiteBroadcaster.acquireHold(
+                                this@FtpsServerService,
+                                SUITE_HOLD_ID,
+                                SuiteContract.HoldFlags.ACTIVE_STREAM,
+                                "FTPS server active",
+                            )
+                            lastHoldRenewMs = nowMs
+                        }
                         val refreshedAddrs = FtpsServer.getLocalIpv4Addresses()
                         repo.updateServerState(
                             st.copy(
@@ -191,6 +214,8 @@ class FtpsServerService : Service() {
         server?.stop()
         server = null
         releaseLocks()
+        SuiteBroadcaster.releaseHold(this, SUITE_HOLD_ID)
+        lastHoldRenewMs = 0L
         val repo = AppRepository.get(applicationContext)
         repo.updateServerState(
             repo.serverState.value.copy(
@@ -327,6 +352,7 @@ class FtpsServerService : Service() {
         private const val PAIR_CHANNEL_ID = "swiftftps_pairing"
         private const val NOTIF_ID = 1001
         private const val PAIR_NOTIF_ID = 1002
+        private const val SUITE_HOLD_ID = "ftps-server"
 
         fun start(context: Context) {
             val intent = Intent(context, FtpsServerService::class.java).setAction(ACTION_START)
