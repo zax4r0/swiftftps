@@ -18,25 +18,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -58,6 +47,15 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.zax4r0.swiftftps.data.AppRepository
+import dev.zax4r0.swiftftps.ui.components.StatusPill
+import dev.zax4r0.swiftftps.ui.components.StatusState
+import dev.zax4r0.swiftftps.ui.components.SwiftFtpsMark
+import dev.zax4r0.swiftftps.ui.screens.client.ClientScreen
+import dev.zax4r0.swiftftps.ui.screens.client.RemoteBrowser
+import dev.zax4r0.swiftftps.ui.screens.server.ServerScreen
+import dev.zax4r0.swiftftps.ui.screens.settings.SettingsScreen
+import dev.zax4r0.swiftftps.ui.screens.welcome.WelcomeScreen
+import dev.zax4r0.swiftftps.ui.theme.AppSpacing
 import dev.zax4r0.swiftftps.ui.theme.SwiftFtpsTheme
 import dev.zax4r0.swiftftps.ui.theme.isDynamicColorSupported
 import kotlinx.coroutines.Dispatchers
@@ -74,17 +72,17 @@ private fun folderLabel(context: Context, uri: Uri): String? {
     }
 }
 
+/**
+ * Root Compose entrypoint hosting the single safe-drawing [Scaffold], onboarding flow,
+ * shared header with one borderless status pill, and preserved-scroll tab destinations.
+ */
 @Composable
 fun MainScreen(repo: AppRepository) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("interface", Context.MODE_PRIVATE) }
     var appearance by remember { mutableStateOf(prefs.getString("appearance", "system") ?: "system") }
-    var dynamicColor by remember {
-        mutableStateOf(prefs.getBoolean("dynamic_color", isDynamicColorSupported()))
-    }
-    var amoledBlack by remember {
-        mutableStateOf(prefs.getBoolean("amoled_black", false))
-    }
+    var dynamicColor by remember { mutableStateOf(prefs.getBoolean("dynamic_color", isDynamicColorSupported())) }
+    var amoledBlack by remember { mutableStateOf(prefs.getBoolean("amoled_black", false)) }
     var welcome by rememberSaveable { mutableStateOf(!prefs.getBoolean("completedFolderSetup", false)) }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var showBrowser by rememberSaveable { mutableStateOf(false) }
@@ -197,7 +195,7 @@ fun MainScreen(repo: AppRepository) {
             else -> StatusState.Idle to "TLS 1.3"
         }
 
-        // Preserve scroll positions across tab switches (my-designs/android.md §8.4)
+        // Preserve scroll positions across tab switches (my-designs/android.md §8.4).
         val shareScroll = rememberScrollState()
         val devicesScroll = rememberScrollState()
         val settingsScroll = rememberScrollState()
@@ -217,84 +215,39 @@ fun MainScreen(repo: AppRepository) {
                 contentAlignment = Alignment.TopCenter,
             ) {
                 if (welcome) {
-                    Column(
-                        modifier = Modifier
-                            .widthIn(max = 680.dp)
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 20.dp, vertical = 24.dp),
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        SwiftFtpsMark(Modifier.size(64.dp))
-                        Spacer(Modifier.height(20.dp))
-                        Text(
-                            text = "Share a folder",
-                            style = MaterialTheme.typography.headlineMedium,
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = "Choose the folder you want nearby devices to browse over encrypted Explicit FTPS (TLS 1.3).",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.height(24.dp))
-                        ExpressiveLandscapeHero(
-                            variant = HeroVariant.Share,
-                            label = "Security standard",
-                            metric = "TLS 1.3",
-                            detail = "Mandatory AUTH TLS · PROT P · TOFU pinning",
-                            badgeIcon = Icons.Rounded.Lock,
-                            active = true,
-                            badgeShape = MaterialShapes.Cookie12Sided,
-                        )
-                        Spacer(Modifier.height(28.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Button(
-                                onClick = chooseFolder,
-                                shape = CircleShape,
-                                modifier = Modifier.weight(1f).heightIn(min = 52.dp),
-                            ) {
-                                Text("Choose folder", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            FilledTonalButton(
-                                onClick = { completeSetup() },
-                                shape = CircleShape,
-                                modifier = Modifier.heightIn(min = 52.dp),
-                            ) {
-                                Text("Skip")
-                            }
-                        }
-                    }
+                    WelcomeScreen(
+                        onChooseFolder = chooseFolder,
+                        onSkip = { completeSetup() },
+                    )
                 } else if (inBrowser) {
-                    Column(Modifier.widthIn(max = 680.dp).fillMaxSize()) {
+                    Column(Modifier.widthIn(max = AppSpacing.SinglePaneMaxWidth).fillMaxSize()) {
                         RemoteBrowser(repo = repo, onClose = { showBrowser = false })
                     }
                 } else {
                     Column(
                         modifier = Modifier
-                            .widthIn(max = 680.dp)
+                            .widthIn(max = AppSpacing.SinglePaneMaxWidth)
                             .fillMaxSize(),
                     ) {
-                        // Compact header matching my-designs/examples/design.css
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 18.dp, end = 16.dp, top = 12.dp, bottom = 8.dp),
+                                .padding(
+                                    horizontal = AppSpacing.ScreenHorizontal,
+                                    vertical = AppSpacing.ItemGap,
+                                ),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(AppSpacing.ItemGap),
                                 modifier = Modifier.weight(1f),
                             ) {
                                 SwiftFtpsMark(Modifier.size(34.dp))
                                 Text(
                                     text = "SwiftFTPS",
-                                    style = MaterialTheme.typography.titleLarge,
+                                    style = MaterialTheme.typography.titleLargeEmphasized,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )

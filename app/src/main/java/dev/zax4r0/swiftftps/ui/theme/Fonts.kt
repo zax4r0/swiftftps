@@ -72,6 +72,7 @@ object AppFonts {
         }
     }
 
+    /** Returns downloadable Roboto Flex font family, falling back to [FontFamily.SansSerif]. */
     fun uiFamily(context: Context): FontFamily {
         val provider = resolveProvider(context) ?: return FontFamily.SansSerif
         return runCatching {
@@ -86,6 +87,7 @@ object AppFonts {
         }.getOrDefault(FontFamily.SansSerif)
     }
 
+    /** Returns downloadable Roboto Mono font family, falling back to [FontFamily.Monospace]. */
     fun monoFamily(context: Context): FontFamily {
         val provider = resolveProvider(context) ?: return FontFamily.Monospace
         return runCatching {
