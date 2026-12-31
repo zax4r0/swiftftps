@@ -1,1 +1,4 @@
-<resources><color name="launch_surface">#151622</color></resources>
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="launch_surface">#12131B</color>
+</resources>

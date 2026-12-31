@@ -2,10 +2,10 @@ package dev.zax4r0.swiftftps.ui
 
 import android.Manifest
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.content.ActivityNotFoundException
 import android.net.Uri
 import android.os.Build
 import android.provider.DocumentsContract
@@ -13,29 +13,53 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.MaterialShapes
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.zax4r0.swiftftps.R
 import dev.zax4r0.swiftftps.data.AppRepository
 import dev.zax4r0.swiftftps.ui.theme.SwiftFtpsTheme
+import dev.zax4r0.swiftftps.ui.theme.isDynamicColorSupported
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -55,10 +79,19 @@ fun MainScreen(repo: AppRepository) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("interface", Context.MODE_PRIVATE) }
     var appearance by remember { mutableStateOf(prefs.getString("appearance", "system") ?: "system") }
+    var dynamicColor by remember {
+        mutableStateOf(prefs.getBoolean("dynamic_color", isDynamicColorSupported()))
+    }
+    var amoledBlack by remember {
+        mutableStateOf(prefs.getBoolean("amoled_black", false))
+    }
     var welcome by rememberSaveable { mutableStateOf(!prefs.getBoolean("completedFolderSetup", false)) }
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    var showBrowser by rememberSaveable { mutableStateOf(false) }
+
     val config by repo.serverConfig.collectAsStateWithLifecycle()
     val state by repo.serverState.collectAsStateWithLifecycle()
+    val mount by repo.mountState.collectAsStateWithLifecycle()
     var resumeCount by remember { mutableIntStateOf(0) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { resumeCount++ }
     val folderName by produceState<String?>(null, config.rootPath, resumeCount) {
@@ -70,6 +103,10 @@ fun MainScreen(repo: AppRepository) {
             }.getOrNull()
         }
     }
+    LaunchedEffect(mount.isMounted) {
+        if (!mount.isMounted) showBrowser = false
+    }
+
     fun message(text: String) = Toast.makeText(context, text, Toast.LENGTH_LONG).show()
     fun completeSetup() {
         prefs.edit().putBoolean("completedFolderSetup", true).apply()
@@ -82,7 +119,8 @@ fun MainScreen(repo: AppRepository) {
         if (result.resultCode != Activity.RESULT_OK || data == null || uri == null) return@rememberLauncherForActivityResult
         val flags = data.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
         if (!DocumentsContract.isTreeUri(uri) || uri.authority == "${context.packageName}.documents" ||
-            flags and Intent.FLAG_GRANT_READ_URI_PERMISSION == 0) {
+            flags and Intent.FLAG_GRANT_READ_URI_PERMISSION == 0
+        ) {
             message("Choose a readable folder outside the SwiftFTPS mount.")
             return@rememberLauncherForActivityResult
         }
@@ -93,8 +131,12 @@ fun MainScreen(repo: AppRepository) {
         try {
             resolver.takePersistableUriPermission(uri, flags)
             val previous = repo.serverConfig.value
-            repo.saveServerConfig(previous.copy(rootPath = uri.toString(),
-                readOnly = previous.readOnly || flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION == 0))
+            repo.saveServerConfig(
+                previous.copy(
+                    rootPath = uri.toString(),
+                    readOnly = previous.readOnly || flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION == 0,
+                ),
+            )
             if (previous.rootPath != uri.toString()) {
                 resolver.persistedUriPermissions.firstOrNull { it.uri.toString() == previous.rootPath }?.let {
                     val held = (if (it.isReadPermission) Intent.FLAG_GRANT_READ_URI_PERMISSION else 0) or
@@ -127,62 +169,184 @@ fun MainScreen(repo: AppRepository) {
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     LaunchedEffect(state.isRunning) {
         if (state.isRunning && Build.VERSION.SDK_INT >= 33 && !prefs.getBoolean("askedNotifications", false) &&
-            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
             prefs.edit().putBoolean("askedNotifications", true).apply()
             notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
-    SwiftFtpsTheme(darkTheme = when (appearance) {
+
+    val isDark = when (appearance) {
         "light" -> false
         "dark" -> true
         else -> isSystemInDarkTheme()
-    }) {
-        val sections = listOf("Share", "Devices", "Settings")
-        val icons = listOf(Icons.Rounded.FolderOpen, Icons.Rounded.Devices, Icons.Rounded.Settings)
-        BackHandler(enabled = welcome || tab != 0) {
+    }
+
+    SwiftFtpsTheme(
+        darkTheme = isDark,
+        dynamicColor = dynamicColor,
+        amoledBlack = amoledBlack,
+    ) {
+        val tabs = remember { listOf("Share", "Devices", "Settings") }
+        val inBrowser = tab == 1 && mount.isMounted && showBrowser
+        val headerStatus: Pair<StatusState, String> = when {
+            state.error != null || mount.error != null -> StatusState.Error to "Attention"
+            state.isRunning && mount.isMounted -> StatusState.Success to "Live · SSD"
+            state.isRunning -> StatusState.Success to "Online"
+            mount.isMounted -> StatusState.Success to "Mounted"
+            else -> StatusState.Idle to "TLS 1.3"
+        }
+
+        // Preserve scroll positions across tab switches (my-designs/android.md §8.4)
+        val shareScroll = rememberScrollState()
+        val devicesScroll = rememberScrollState()
+        val settingsScroll = rememberScrollState()
+
+        BackHandler(enabled = welcome || (tab != 0 && !inBrowser)) {
             if (welcome) completeSetup() else tab = 0
         }
+
         Scaffold(
-            topBar = {
-                if (!welcome) Row(
-                    Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 20.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Image(painterResource(R.drawable.brand_mark), null, Modifier.size(32.dp))
-                    Text("SwiftFTPS", style = MaterialTheme.typography.titleLarge)
-                }
-            },
-            bottomBar = {
-                if (!welcome) NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
-                    sections.forEachIndexed { index, label ->
-                        NavigationBarItem(selected = tab == index, onClick = { tab = index },
-                            icon = { Icon(icons[index], null) }, label = { Text(label) })
-                    }
-                }
-            },
+            containerColor = MaterialTheme.colorScheme.background,
+            contentWindowInsets = WindowInsets.safeDrawing,
         ) { padding ->
-            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding),
+                contentAlignment = Alignment.TopCenter,
+            ) {
                 if (welcome) {
-                    Column(Modifier.widthIn(max = 600.dp).fillMaxSize().verticalScroll(rememberScrollState())
-                        .padding(24.dp), verticalArrangement = Arrangement.Center) {
-                        Image(painterResource(R.drawable.brand_mark), null, Modifier.size(56.dp))
-                        Spacer(Modifier.height(16.dp))
-                        Text("Share a folder", style = MaterialTheme.typography.displaySmall)
-                        Text("Choose the folder you want nearby devices to see.", Modifier.padding(vertical = 12.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = chooseFolder) { Text("Choose folder") }
-                            TextButton(onClick = { completeSetup() }) { Text("Skip for now") }
+                    Column(
+                        modifier = Modifier
+                            .widthIn(max = 680.dp)
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 20.dp, vertical = 24.dp),
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        SwiftFtpsMark(Modifier.size(64.dp))
+                        Spacer(Modifier.height(20.dp))
+                        Text(
+                            text = "Share a folder",
+                            style = MaterialTheme.typography.headlineMedium,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "Choose the folder you want nearby devices to browse over encrypted Explicit FTPS (TLS 1.3).",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(24.dp))
+                        ExpressiveLandscapeHero(
+                            variant = HeroVariant.Share,
+                            label = "Security standard",
+                            metric = "TLS 1.3",
+                            detail = "Mandatory AUTH TLS · PROT P · TOFU pinning",
+                            badgeIcon = Icons.Rounded.Lock,
+                            active = true,
+                            badgeShape = MaterialShapes.Cookie12Sided,
+                        )
+                        Spacer(Modifier.height(28.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Button(
+                                onClick = chooseFolder,
+                                shape = CircleShape,
+                                modifier = Modifier.weight(1f).heightIn(min = 52.dp),
+                            ) {
+                                Text("Choose folder", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            FilledTonalButton(
+                                onClick = { completeSetup() },
+                                shape = CircleShape,
+                                modifier = Modifier.heightIn(min = 52.dp),
+                            ) {
+                                Text("Skip")
+                            }
                         }
                     }
-                } else Column(Modifier.widthIn(max = 720.dp).fillMaxSize()) {
-                    when (tab) {
-                        0 -> ServerScreen(repo, folderName, chooseFolder)
-                        1 -> ClientScreen(repo)
-                        else -> SettingsScreen(appearance, { selected ->
-                            appearance = selected
-                            prefs.edit().putString("appearance", selected).apply()
-                        }, { welcome = true })
+                } else if (inBrowser) {
+                    Column(Modifier.widthIn(max = 680.dp).fillMaxSize()) {
+                        RemoteBrowser(repo = repo, onClose = { showBrowser = false })
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .widthIn(max = 680.dp)
+                            .fillMaxSize(),
+                    ) {
+                        // Compact header matching my-designs/examples/design.css
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 18.dp, end = 16.dp, top = 12.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                SwiftFtpsMark(Modifier.size(34.dp))
+                                Text(
+                                    text = "SwiftFTPS",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            StatusPill(
+                                state = headerStatus.first,
+                                label = headerStatus.second,
+                            )
+                        }
+
+                        when (tab) {
+                            0 -> ServerScreen(
+                                repo = repo,
+                                folderName = folderName,
+                                chooseFolder = chooseFolder,
+                                tabs = tabs,
+                                selectedTab = tab,
+                                onSelectTab = { tab = it },
+                                scrollState = shareScroll,
+                            )
+                            1 -> ClientScreen(
+                                repo = repo,
+                                tabs = tabs,
+                                selectedTab = tab,
+                                onSelectTab = { tab = it },
+                                onOpenBrowser = { showBrowser = true },
+                                scrollState = devicesScroll,
+                            )
+                            else -> SettingsScreen(
+                                appearance = appearance,
+                                dynamicColor = dynamicColor,
+                                amoledBlack = amoledBlack,
+                                isDarkTheme = isDark,
+                                onAppearance = { selected ->
+                                    appearance = selected
+                                    prefs.edit().putString("appearance", selected).apply()
+                                },
+                                onDynamicColor = { enabled ->
+                                    dynamicColor = enabled
+                                    prefs.edit().putBoolean("dynamic_color", enabled).apply()
+                                },
+                                onAmoledBlack = { enabled ->
+                                    amoledBlack = enabled
+                                    prefs.edit().putBoolean("amoled_black", enabled).apply()
+                                },
+                                onReplay = { welcome = true },
+                                tabs = tabs,
+                                selectedTab = tab,
+                                onSelectTab = { tab = it },
+                                scrollState = settingsScroll,
+                            )
+                        }
                     }
                 }
             }
